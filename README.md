@@ -34,7 +34,9 @@ Version 1.4 interpolates the PNG alpha boundary for smoother contours. Start wit
 
 Version 1.5 adds **Clean gaps (pixels)** to close narrow alpha cracks before tracing. Try 3–6 pixels for noisy borders, then retrace. Larger values can close intentional small openings. Beveling now targets the front and back rims, with overlap clamping enabled.
 
-Version 1.6 adds **Apply Bevel to Mesh**. Select the cutout and set the bevel width before applying. This bakes the modifier into editable geometry. Blender displays a waiting message while applying. Save your work first, especially with dense meshes.
+Version 1.7 adds **Add Bevel Modifier** and **Apply Modifiers**. The first creates a native Blender Bevel modifier on the cutout rims. Adjust width, segments and overlap clamping in the sidebar. The second applies the selected mesh's entire modifier stack in order for export. Blender displays a waiting message during application.
+
+Overlap clamping is off for newly added cutout bevels so the requested width is visible. Large widths can produce intersecting geometry. Enable **Clamp overlap** or reduce the width if needed. Save before applying a dense stack. The waiting message cannot prevent memory exhaustion.
 
 With no cutout selected, the sidebar values are used for the next import. Pack image controls packing on import.
 

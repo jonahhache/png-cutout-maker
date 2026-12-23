@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "png_cutout_maker"
-version = "1.6.0"
+version = "1.7.0"
 name = "PNG Cutout Maker"
 tagline = "Create smooth, solid UV-mapped cutouts from transparent PNGs"
 maintainer = "Codex"

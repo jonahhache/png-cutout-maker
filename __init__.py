@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PNG Cutout Maker",
     "author": "Codex",
-    "version": (1, 6, 0),
+    "version": (1, 7, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > PNG Cutout",
     "description": "Create solid, UV-mapped cutouts from PNG alpha",
@@ -190,6 +190,27 @@ def mark_rim_edges(mesh):
     mesh.update()
 
 
+def cutout_bevel(obj):
+    for name in ("Cutout Bevel", "Soft cut edges"):
+        mod = obj.modifiers.get(name)
+        if mod and mod.type == "BEVEL":
+            return mod
+    return None
+
+
+def add_cutout_bevel(obj, width):
+    mark_rim_edges(obj.data)
+    mod = obj.modifiers.new("Cutout Bevel", "BEVEL")
+    mod.width = width
+    mod.segments = 4
+    mod.profile = 0.5
+    mod.limit_method = "WEIGHT"
+    mod.material = 1
+    mod.harden_normals = True
+    mod.use_clamp_overlap = False
+    return mod
+
+
 def close_alpha_gaps(alpha, radius):
     """Grayscale morphological closing removes narrow transparent cracks."""
     radius = int(radius)
@@ -285,15 +306,8 @@ def create_cutout(context, image, width, thickness, bevel, threshold, tolerance,
         for li in poly.loop_indices:
             co = mesh.vertices[mesh.loops[li].vertex_index].co
             uv.data[li].uv = (co.x/width+.5, co.z/height+.5)
-    mark_rim_edges(mesh)
     if bevel > 0:
-        mod = obj.modifiers.new("Soft cut edges", "BEVEL")
-        mod.width = bevel
-        mod.segments = 4
-        mod.harden_normals = True
-        mod.limit_method = "WEIGHT"
-        mod.material = 1
-        mod.use_clamp_overlap = True
+        add_cutout_bevel(obj, bevel)
     for old in context.selected_objects:
         old.select_set(False)
     obj.select_set(True)
@@ -358,15 +372,15 @@ def update_selected_dimensions(settings, context, field):
     obj["png_cutout_thickness"] = new_thickness
     if field != "bevel":
         return
-    mark_rim_edges(obj.data)
-    mod = obj.modifiers.get("Soft cut edges")
+    mod = cutout_bevel(obj)
     if not mod and settings.bevel > 0:
-        mod = obj.modifiers.new("Soft cut edges", "BEVEL")
-        mod.segments = 4
-        mod.limit_method = "WEIGHT"
-        mod.material = 1
-        mod.harden_normals = True
+        mod = add_cutout_bevel(obj, settings.bevel / 1000)
     if mod:
+        if mod.name == "Soft cut edges":
+            mod.use_clamp_overlap = False
+        if mod.limit_method != "WEIGHT":
+            mark_rim_edges(obj.data)
+        mod.name = "Cutout Bevel"
         mod.limit_method = "WEIGHT"
         mod.profile = 0.5
         mod.width = settings.bevel / 1000
@@ -449,7 +463,12 @@ class PNGCUTOUT_PT_panel(bpy.types.Panel):
         draw_options(self.layout, settings)
         self.layout.operator("object.png_cutout_load", text="Load Selected Settings")
         self.layout.operator("object.png_cutout_retrace", text="Retrace Selected Cutout")
-        self.layout.operator("object.png_cutout_apply_bevel", text="Apply Bevel to Mesh", icon="CHECKMARK")
+        self.layout.operator("object.png_cutout_add_bevel", text="Add Bevel Modifier", icon="MOD_BEVEL")
+        mod = cutout_bevel(context.active_object) if context.active_object and context.active_object.type == "MESH" else None
+        if mod:
+            self.layout.prop(mod, "segments", text="Bevel segments")
+            self.layout.prop(mod, "use_clamp_overlap", text="Clamp overlap")
+        self.layout.operator("object.png_cutout_apply_modifiers", text="Apply Modifiers", icon="CHECKMARK")
         self.layout.label(text="Width, thickness and bevel update live")
         op = self.layout.operator(PNGCUTOUT_OT_import.bl_idname, icon="IMAGE_DATA")
         for name in ("width", "thickness", "bevel", "threshold", "tolerance",
@@ -457,10 +476,32 @@ class PNGCUTOUT_PT_panel(bpy.types.Panel):
             setattr(op, name, getattr(settings, name))
 
 
-class PNGCUTOUT_OT_apply_bevel(bpy.types.Operator):
-    bl_idname = "object.png_cutout_apply_bevel"
-    bl_label = "Apply Bevel to Mesh"
-    bl_description = "Bake the cutout bevel into the selected mesh"
+class PNGCUTOUT_OT_add_bevel(bpy.types.Operator):
+    bl_idname = "object.png_cutout_add_bevel"
+    bl_label = "Add Bevel Modifier"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.mode == "OBJECT" and context.active_object
+                    and context.active_object.type == "MESH")
+
+    def execute(self, context):
+        obj = context.active_object
+        if cutout_bevel(obj):
+            self.report({"INFO"}, "Cutout Bevel already exists")
+            return {"CANCELLED"}
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+        width = max(context.scene.png_cutout_settings.bevel / 1000, 0.001)
+        add_cutout_bevel(obj, width)
+        return {"FINISHED"}
+
+
+class PNGCUTOUT_OT_apply_modifiers(bpy.types.Operator):
+    bl_idname = "object.png_cutout_apply_modifiers"
+    bl_label = "Apply Modifiers"
+    bl_description = "Apply the selected mesh's modifier stack for export"
     bl_options = {"REGISTER", "UNDO"}
     _timer = None
     _handler = None
@@ -468,26 +509,21 @@ class PNGCUTOUT_OT_apply_bevel(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         obj = context.active_object
-        return bool(context.mode == "OBJECT" and obj and obj.type == "MESH"
-                    and obj.modifiers.get("Soft cut edges"))
+        return bool(context.mode == "OBJECT" and obj and obj.type == "MESH" and obj.modifiers)
 
     def execute(self, context):
         obj = context.active_object
-        mod = obj.modifiers.get("Soft cut edges")
-        if not mod or mod.type != "BEVEL":
-            self.report({"ERROR"}, "No cutout bevel modifier")
+        if obj.data.shape_keys:
+            self.report({"ERROR"}, "Apply shape keys before applying modifiers")
             return {"CANCELLED"}
         try:
             if obj.data.users > 1:
                 obj.data = obj.data.copy()
-            if mod.limit_method != "WEIGHT":
-                mark_rim_edges(obj.data)
-                mod.limit_method = "WEIGHT"
-            mod.profile = 0.5
             with context.temp_override(object=obj, active_object=obj):
-                result = bpy.ops.object.modifier_apply(modifier=mod.name)
-            if "FINISHED" not in result:
-                raise RuntimeError("Blender could not apply the bevel")
+                for name in [m.name for m in obj.modifiers]:
+                    result = bpy.ops.object.modifier_apply(modifier=name)
+                    if "FINISHED" not in result:
+                        raise RuntimeError("Could not apply " + name)
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
@@ -497,7 +533,7 @@ class PNGCUTOUT_OT_apply_bevel(bpy.types.Operator):
         font = 0
         blf.size(font, 22)
         blf.position(font, 32, 64, 0)
-        blf.draw(font, "Please wait — applying bevel to mesh...")
+        blf.draw(font, "Please wait — applying modifiers...")
 
     def invoke(self, context, event):
         if not context.window or not context.area or context.area.type != "VIEW_3D":
@@ -537,7 +573,7 @@ class PNGCUTOUT_OT_load(bpy.types.Operator):
         try:
             s.width = obj["png_cutout_width"]
             s.thickness = obj["png_cutout_thickness"] * 1000
-            mod = obj.modifiers.get("Soft cut edges")
+            mod = cutout_bevel(obj)
             s.bevel = mod.width * 1000 if mod and mod.show_viewport else 0
             for field in ("threshold", "tolerance", "smoothing", "cleanup", "holes", "pack"):
                 if "png_cutout_" + field in obj:
@@ -595,7 +631,7 @@ class PNGCUTOUT_OT_retrace(bpy.types.Operator):
         return {"FINISHED"}
 
 
-classes = (PNGCUTOUT_PG_settings, PNGCUTOUT_OT_import, PNGCUTOUT_OT_apply_bevel, PNGCUTOUT_OT_load,
+classes = (PNGCUTOUT_PG_settings, PNGCUTOUT_OT_import, PNGCUTOUT_OT_add_bevel, PNGCUTOUT_OT_apply_modifiers, PNGCUTOUT_OT_load,
            PNGCUTOUT_OT_retrace, PNGCUTOUT_PT_panel)
 
 
