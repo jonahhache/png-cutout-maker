@@ -28,7 +28,9 @@ I’m not planning to develop this into a commercial product. Updates and ongoin
 3. Select the ZIP without extracting it and enable the add-on if prompted.
 4. In the 3D Viewport, press **N**, open **PNG Cutout**, and choose **Import PNG Cutout**.
 
-In version 1.2, the size, smoothing, bevel, and other controls are displayed directly in the **PNG Cutout** sidebar above the import button. You can also adjust them in the import file browser.
+In version 1.3, select a cutout in Object Mode and click **Load Selected Settings** in **N → PNG Cutout**. Width, thickness and bevel then update the selected cutout as you adjust them. For alpha cutoff, trace tolerance, smoothing and transparent holes, click **Retrace Selected Cutout** after changing the values. Retracing replaces the mesh, so save a copy first if you have edited its geometry manually.
+
+With no cutout selected, the sidebar values are used for the next import. Pack image controls packing on import.
 
 ## Controls
 
