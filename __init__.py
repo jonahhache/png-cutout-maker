@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PNG Cutout Maker",
     "author": "Codex",
-    "version": (1, 7, 0),
+    "version": (1, 7, 1),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > PNG Cutout",
     "description": "Create solid, UV-mapped cutouts from PNG alpha",
@@ -488,7 +488,16 @@ class PNGCUTOUT_OT_add_bevel(bpy.types.Operator):
 
     def execute(self, context):
         obj = context.active_object
-        if cutout_bevel(obj):
+        existing = cutout_bevel(obj)
+        if existing and existing.name == "Soft cut edges":
+            if obj.data.users > 1:
+                obj.data = obj.data.copy()
+            mark_rim_edges(obj.data)
+            existing.name = "Cutout Bevel"
+            existing.limit_method = "WEIGHT"
+            existing.use_clamp_overlap = False
+            return {"FINISHED"}
+        if existing:
             self.report({"INFO"}, "Cutout Bevel already exists")
             return {"CANCELLED"}
         if obj.data.users > 1:
