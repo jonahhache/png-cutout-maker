@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PNG Cutout Maker",
     "author": "Codex",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > PNG Cutout",
     "description": "Create solid, UV-mapped cutouts from PNG alpha",
@@ -15,7 +15,7 @@ import bmesh
 import numpy as np
 from mathutils import Matrix
 from bpy_extras.io_utils import ImportHelper
-from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty
+from bpy.props import BoolProperty, FloatProperty, PointerProperty, StringProperty
 
 
 def signed_area(points):
@@ -203,6 +203,23 @@ def create_cutout(context, image, width, thickness, bevel, threshold, tolerance,
     return obj
 
 
+def draw_options(layout, settings):
+    for name in ("width", "thickness", "bevel", "threshold", "tolerance",
+                 "smoothing", "holes", "pack"):
+        layout.prop(settings, name)
+
+
+class PNGCUTOUT_PG_settings(bpy.types.PropertyGroup):
+    width: FloatProperty(name="Image width (m)", default=2, min=0.001, max=1000)
+    thickness: FloatProperty(name="Thickness (mm)", default=12, min=0.01, max=1000)
+    bevel: FloatProperty(name="Bevel (mm)", default=1, min=0, max=100)
+    threshold: FloatProperty(name="Alpha cutoff", default=0.5, min=0.01, max=1)
+    tolerance: FloatProperty(name="Trace tolerance (pixels)", default=0.35, min=0.1, max=10)
+    smoothing: FloatProperty(name="Smooth radius (pixels)", default=8, min=0, max=100)
+    holes: BoolProperty(name="Keep transparent holes", default=True)
+    pack: BoolProperty(name="Pack image in blend", default=True)
+
+
 class PNGCUTOUT_OT_import(bpy.types.Operator, ImportHelper):
     bl_idname = "import_scene.png_cutout"
     bl_label = "Import PNG Cutout"
@@ -217,6 +234,9 @@ class PNGCUTOUT_OT_import(bpy.types.Operator, ImportHelper):
     smoothing: FloatProperty(name="Smooth radius (pixels)", default=8, min=0, max=100)
     holes: BoolProperty(name="Keep transparent holes", default=True)
     pack: BoolProperty(name="Pack image in blend", default=True)
+
+    def draw(self, context):
+        draw_options(self.layout, self)
 
     def execute(self, context):
         if context.mode != "OBJECT":
@@ -243,18 +263,25 @@ class PNGCUTOUT_PT_panel(bpy.types.Panel):
     bl_category = "PNG Cutout"
 
     def draw(self, context):
-        self.layout.operator(PNGCUTOUT_OT_import.bl_idname, icon="IMAGE_DATA")
+        settings = context.scene.png_cutout_settings
+        draw_options(self.layout, settings)
+        op = self.layout.operator(PNGCUTOUT_OT_import.bl_idname, icon="IMAGE_DATA")
+        for name in ("width", "thickness", "bevel", "threshold", "tolerance",
+                     "smoothing", "holes", "pack"):
+            setattr(op, name, getattr(settings, name))
 
 
-classes = (PNGCUTOUT_OT_import, PNGCUTOUT_PT_panel)
+classes = (PNGCUTOUT_PG_settings, PNGCUTOUT_OT_import, PNGCUTOUT_PT_panel)
 
 
 def register():
     for cls in classes:
         bpy.utils.register_class(cls)
+    bpy.types.Scene.png_cutout_settings = PointerProperty(type=PNGCUTOUT_PG_settings)
 
 
 def unregister():
+    del bpy.types.Scene.png_cutout_settings
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 
