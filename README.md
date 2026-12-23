@@ -1,6 +1,25 @@
 # PNG Cutout Maker
 
-Create solid, UV-mapped meshes from transparent PNGs in Blender. The add-on traces the alpha silhouette and adds adjustable thickness and bevels.
+**Turn transparent PNGs into solid 3D meshes directly in Blender.**
+
+PNG Cutout Maker automatically traces the transparent outline of your image and creates an extruded mesh with UV mapping. Generate custom props without manually tracing vertices or converting images to SVG.
+
+### Features
+
+- Automatic PNG alpha tracing
+- Adjustable thickness and UV mapping
+- Smooth radius and an editable bevel modifier to soften cut edges
+- Optional preservation of transparent holes
+
+![PNG Cutout Maker preview](https://assets.superhivemarket.com/cache/6ce24661e9c38dd744edbd4603d241b9.png)
+
+![Soft cut edges bevel modifier](docs/soft-cut-edges.png)
+
+Tested on Blender 5.3.
+
+I originally built PNG Cutout Maker to speed up my workflow on a personal project. I’m sharing it for free in case it helps other artists.
+
+I’m not planning to develop this into a commercial product. Updates and ongoing support aren’t guaranteed.
 
 ## Install
 
@@ -21,9 +40,7 @@ The front receives the image texture and UVs. The back and sides use a separate,
 
 ## Compatibility and support
 
-Tested on Blender 5.3. The extension declares Blender 4.2 as its minimum version, but earlier versions have not been tested.
-
-I made this to speed up my workflow on a project and am sharing it for free. I have no plans to turn it into a commercial product. Ongoing updates and support are not guaranteed.
+The extension declares Blender 4.2 as its minimum version. Versions other than 5.3 have not been tested.
 
 ## License
 
