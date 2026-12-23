@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PNG Cutout Maker",
     "author": "Codex",
-    "version": (1, 7, 1),
+    "version": (1, 7, 2),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > PNG Cutout",
     "description": "Create solid, UV-mapped cutouts from PNG alpha",
@@ -10,6 +10,7 @@ bl_info = {
 
 import math
 import blf
+import time
 from collections import defaultdict
 import bpy
 import bmesh
@@ -344,6 +345,7 @@ def identify_cutout(obj):
 
 
 _syncing = False
+_apply_handlers = set()
 
 
 def update_selected_dimensions(settings, context, field):
@@ -514,6 +516,7 @@ class PNGCUTOUT_OT_apply_modifiers(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
     _timer = None
     _handler = None
+    _deadline = 0
 
     @classmethod
     def poll(cls, context):
@@ -549,22 +552,34 @@ class PNGCUTOUT_OT_apply_modifiers(bpy.types.Operator):
             return self.execute(context)
         self._handler = bpy.types.SpaceView3D.draw_handler_add(
             self.draw_wait, (), "WINDOW", "POST_PIXEL")
+        _apply_handlers.add(self._handler)
         self._timer = context.window_manager.event_timer_add(0.35, window=context.window)
+        self._deadline = time.monotonic() + 0.35
         context.window_manager.modal_handler_add(self)
         context.area.tag_redraw()
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
-        if event.type != "TIMER" or event.timer != self._timer:
+        if event.type != "TIMER" or time.monotonic() < self._deadline:
             return {"RUNNING_MODAL"}
         try:
             return self.execute(context)
         finally:
+            self.cleanup(context)
+
+    def cleanup(self, context):
+        if self._timer is not None:
             context.window_manager.event_timer_remove(self._timer)
+            self._timer = None
+        if self._handler in _apply_handlers:
             bpy.types.SpaceView3D.draw_handler_remove(self._handler, "WINDOW")
-            self._timer = self._handler = None
-            if context.area:
-                context.area.tag_redraw()
+            _apply_handlers.discard(self._handler)
+            self._handler = None
+        if context.area:
+            context.area.tag_redraw()
+
+    def cancel(self, context):
+        self.cleanup(context)
 
 
 class PNGCUTOUT_OT_load(bpy.types.Operator):
@@ -651,6 +666,9 @@ def register():
 
 
 def unregister():
+    for handler in tuple(_apply_handlers):
+        bpy.types.SpaceView3D.draw_handler_remove(handler, "WINDOW")
+        _apply_handlers.discard(handler)
     del bpy.types.Scene.png_cutout_settings
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

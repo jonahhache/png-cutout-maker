@@ -38,6 +38,8 @@ Version 1.7 adds **Add Bevel Modifier** and **Apply Modifiers**. The first creat
 
 Overlap clamping is off for newly added cutout bevels so the requested width is visible. Large widths can produce intersecting geometry. Enable **Clamp overlap** or reduce the width if needed. Save before applying a dense stack. The waiting message cannot prevent memory exhaustion.
 
+Version 1.7.2 fixes the Apply Modifiers waiting handler on Blender 5.3.
+
 With no cutout selected, the sidebar values are used for the next import. Pack image controls packing on import.
 
 ## Controls
