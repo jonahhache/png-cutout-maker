@@ -30,6 +30,8 @@ I’m not planning to develop this into a commercial product. Updates and ongoin
 
 In version 1.3, select a cutout in Object Mode and click **Load Selected Settings** in **N → PNG Cutout**. Width, thickness and bevel then update the selected cutout as you adjust them. For alpha cutoff, trace tolerance, smoothing and transparent holes, click **Retrace Selected Cutout** after changing the values. Retracing replaces the mesh, so save a copy first if you have edited its geometry manually.
 
+Version 1.4 interpolates the PNG alpha boundary for smoother contours. Start with an alpha cutoff of 0.5, a trace tolerance of 0.5 pixels and a smooth radius of 1.5 pixels. Use **Retrace Selected Cutout** to apply the new tracing to an existing cutout. Large smoothing radii can erase small details.
+
 With no cutout selected, the sidebar values are used for the next import. Pack image controls packing on import.
 
 ## Controls

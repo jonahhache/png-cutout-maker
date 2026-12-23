@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PNG Cutout Maker",
     "author": "Codex",
-    "version": (1, 3, 0),
+    "version": (1, 4, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > PNG Cutout",
     "description": "Create solid, UV-mapped cutouts from PNG alpha",
@@ -104,6 +104,57 @@ def trace_loops(mask, tolerance, smoothing):
     return loops
 
 
+def trace_alpha(alpha, threshold, tolerance, smoothing):
+    """March through interpolated alpha contours at pixel centers."""
+    a = np.pad(alpha, 1)
+    bl, br, tr, tl = a[:-1, :-1], a[:-1, 1:], a[1:, 1:], a[1:, :-1]
+    level = min(float(threshold), 1.0 - 1e-5)
+    cases = ((bl >= level).astype(np.uint8) + 2*(br >= level)
+             + 4*(tr >= level) + 8*(tl >= level)).astype(np.uint8)
+    # Directed segments keep the opaque region on the left.
+    table = {1: ((0,3),), 2: ((1,0),), 3: ((1,3),), 4: ((2,1),),
+             5: ((0,3),(2,1)), 6: ((2,0),), 7: ((2,3),),
+             8: ((3,2),), 9: ((0,2),), 10: ((1,0),(3,2)),
+             11: ((1,2),), 12: ((3,1),), 13: ((0,1),), 14: ((3,0),)}
+    links = {}
+    points = {}
+    def edge(x, y, e):
+        # Shared edge keys ensure neighboring cells join exactly.
+        key = ((x,y,0), (x+1,y,1), (x,y+1,0), (x,y,1))[e]
+        if key not in points:
+            u,v,axis = key
+            start = float(a[v,u])
+            end = float(a[v+(axis==1),u+(axis==0)])
+            t = (level-start)/(end-start) if end != start else 0.5
+            points[key] = (u-0.5+(t if axis==0 else 0),
+                           v-0.5+(t if axis==1 else 0))
+        return key
+    ys, xs = np.where((cases != 0) & (cases != 15))
+    for y,x in zip(ys.tolist(), xs.tolist()):
+        for start,end in table[int(cases[y,x])]:
+            links[edge(x,y,start)] = edge(x,y,end)
+    loops = []
+    while links:
+        first = next(iter(links))
+        key = first
+        loop = []
+        while key in links:
+            loop.append(points[key])
+            key = links.pop(key)
+            if key == first:
+                break
+        if key != first or len(loop) < 3 or abs(signed_area(loop)) < 4:
+            continue
+        loop = smooth_closed_loop(loop, smoothing)
+        split = max(range(1, len(loop)),
+                    key=lambda i: (loop[i][0]-loop[0][0])**2+(loop[i][1]-loop[0][1])**2)
+        simple = simplify(loop[:split+1], tolerance)[:-1]
+        simple += simplify(loop[split:]+loop[:1], tolerance)[:-1]
+        if len(simple) >= 3:
+            loops.append(simple)
+    return loops
+
+
 def make_materials(image):
     front = bpy.data.materials.new(image.name + " - print")
     front.use_nodes = True
@@ -129,11 +180,12 @@ def create_cutout(context, image, width, thickness, bevel, threshold, tolerance,
     pixels = np.empty(w*h*4, dtype=np.float32)
     image.pixels.foreach_get(pixels)
     stride = max(1, math.ceil(max(w, h)/4096))
-    mask = pixels.reshape(h, w, 4)[::stride, ::stride, 3] >= threshold
+    alpha = pixels.reshape(h, w, 4)[::stride, ::stride, 3].copy()
     del pixels
+    mask = alpha >= threshold
     if not mask.any() or mask.all():
         raise ValueError("PNG must contain transparent and visible pixels")
-    loops = trace_loops(mask, tolerance/stride, smoothing)
+    loops = trace_alpha(alpha, threshold, tolerance/stride, smoothing/stride)
     if not loops:
         raise ValueError("No usable outline found")
     if not holes:
