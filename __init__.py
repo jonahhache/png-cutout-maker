@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PNG Cutout Maker",
     "author": "Codex",
-    "version": (1, 7, 2),
+    "version": (1, 8, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > PNG Cutout",
     "description": "Create solid, UV-mapped cutouts from PNG alpha",
@@ -402,7 +402,22 @@ def update_bevel(settings, context):
     update_selected_dimensions(settings, context, "bevel")
 
 
+def displacement_strength_get(settings):
+    obj = bpy.context.active_object
+    mod = obj.modifiers.get("Cutout Displacement") if obj and obj.type == "MESH" else None
+    return mod.strength * 1000 if mod else 1
+
+
+def displacement_strength_set(settings, value):
+    obj = bpy.context.active_object
+    mod = obj.modifiers.get("Cutout Displacement") if obj and obj.type == "MESH" else None
+    if mod:
+        mod.strength = value / 1000
+
+
 class PNGCUTOUT_PG_settings(bpy.types.PropertyGroup):
+    displacement_strength: FloatProperty(name="Displacement strength (mm)", min=-100, max=100,
+                                        get=displacement_strength_get, set=displacement_strength_set)
     width: FloatProperty(name="Image width (m)", default=2, min=0.001, max=1000, update=update_width)
     thickness: FloatProperty(name="Thickness (mm)", default=12, min=0.01, max=1000, update=update_thickness)
     bevel: FloatProperty(name="Bevel width (mm)", default=1, min=0, max=100, update=update_bevel)
@@ -470,12 +485,114 @@ class PNGCUTOUT_PT_panel(bpy.types.Panel):
         if mod:
             self.layout.prop(mod, "segments", text="Bevel segments")
             self.layout.prop(mod, "use_clamp_overlap", text="Clamp overlap")
+        obj = context.active_object
+        normal = obj.modifiers.get("Cutout Weighted Normals") if obj and obj.type == "MESH" else None
+        displace = obj.modifiers.get("Cutout Displacement") if obj and obj.type == "MESH" else None
+        box = self.layout.box()
+        box.label(text="Surface Detail")
+        box.operator("object.png_cutout_add_normals", text="Add Weighted Normals")
+        if normal:
+            box.prop(normal, "weight", text="Face weighting")
+        box.operator("object.png_cutout_add_displacement", text="Add Image Displacement")
+        if displace:
+            box.prop(context.scene.png_cutout_settings, "displacement_strength")
+            box.prop(displace, "mid_level", text="Neutral level")
+            if displace.texture:
+                box.prop(displace.texture, "image", text="Height image")
+            detail = obj.modifiers.get("Cutout Detail")
+            if detail:
+                box.prop(detail, "levels", text="Detail levels")
         self.layout.operator("object.png_cutout_apply_modifiers", text="Apply Modifiers", icon="CHECKMARK")
         self.layout.label(text="Width, thickness and bevel update live")
         op = self.layout.operator(PNGCUTOUT_OT_import.bl_idname, icon="IMAGE_DATA")
         for name in ("width", "thickness", "bevel", "threshold", "tolerance",
                      "smoothing", "cleanup", "holes", "pack"):
             setattr(op, name, getattr(settings, name))
+
+
+class PNGCUTOUT_OT_add_normals(bpy.types.Operator):
+    bl_idname = "object.png_cutout_add_normals"
+    bl_label = "Add Weighted Normals"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.mode == "OBJECT" and context.active_object
+                    and context.active_object.type == "MESH")
+
+    def execute(self, context):
+        obj = context.active_object
+        if obj.modifiers.get("Cutout Weighted Normals"):
+            self.report({"INFO"}, "Weighted normals already present")
+            return {"CANCELLED"}
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+        # Smooth faces while retaining sharp changes at the cutout rim.
+        bm = bmesh.new()
+        bm.from_mesh(obj.data)
+        bm.normal_update()
+        for face in bm.faces:
+            face.smooth = True
+        for edge in bm.edges:
+            if len(edge.link_faces) == 2:
+                edge.smooth = edge.calc_face_angle(0) < math.radians(30)
+        bm.to_mesh(obj.data)
+        bm.free()
+        obj.data.update()
+        mod = obj.modifiers.new("Cutout Weighted Normals", "WEIGHTED_NORMAL")
+        mod.keep_sharp = True
+        mod.weight = 50
+        return {"FINISHED"}
+
+
+class PNGCUTOUT_OT_add_displacement(bpy.types.Operator):
+    bl_idname = "object.png_cutout_add_displacement"
+    bl_label = "Add Image Displacement"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.mode == "OBJECT" and context.active_object
+                    and context.active_object.type == "MESH")
+
+    def execute(self, context):
+        obj = context.active_object
+        if not identify_cutout(obj):
+            self.report({"ERROR"}, "Select a PNG cutout with a source image")
+            return {"CANCELLED"}
+        if obj.modifiers.get("Cutout Displacement"):
+            self.report({"INFO"}, "Image displacement already present")
+            return {"CANCELLED"}
+        image = bpy.data.images.get(obj["png_cutout_image"])
+        if not image or not obj.data.uv_layers:
+            self.report({"ERROR"}, "Source image and UV map are required")
+            return {"CANCELLED"}
+        # Simple subdivision adds sampling density without rounding the outline.
+        detail = obj.modifiers.new("Cutout Detail", "SUBSURF")
+        detail.subdivision_type = "SIMPLE"
+        detail.levels = 2
+        detail.render_levels = 2
+        tex = bpy.data.textures.new(image.name + " - displacement", type="IMAGE")
+        tex.image = image
+        mod = obj.modifiers.new("Cutout Displacement", "DISPLACE")
+        mod.texture = tex
+        mod.texture_coords = "UV"
+        mod.uv_layer = obj.data.uv_layers.active.name
+        mod.strength = 0.001
+        mod.mid_level = 0.5
+        # Fade from the front face toward the back across the side walls.
+        ymin = min(v.co.y for v in obj.data.vertices)
+        epsilon = max(obj.dimensions.y * 1e-5, 1e-7)
+        front = [v.index for v in obj.data.vertices if abs(v.co.y - ymin) <= epsilon]
+        if front:
+            group = obj.vertex_groups.new(name="Cutout Front")
+            group.add(front, 1.0, "REPLACE")
+            mod.vertex_group = group.name
+        # Keep the shading modifier after the geometry modifiers.
+        normal = obj.modifiers.get("Cutout Weighted Normals")
+        if normal:
+            obj.modifiers.move(list(obj.modifiers).index(normal), len(obj.modifiers)-1)
+        return {"FINISHED"}
 
 
 class PNGCUTOUT_OT_add_bevel(bpy.types.Operator):
@@ -655,7 +772,8 @@ class PNGCUTOUT_OT_retrace(bpy.types.Operator):
         return {"FINISHED"}
 
 
-classes = (PNGCUTOUT_PG_settings, PNGCUTOUT_OT_import, PNGCUTOUT_OT_add_bevel, PNGCUTOUT_OT_apply_modifiers, PNGCUTOUT_OT_load,
+classes = (PNGCUTOUT_PG_settings, PNGCUTOUT_OT_import, PNGCUTOUT_OT_add_bevel,
+           PNGCUTOUT_OT_add_normals, PNGCUTOUT_OT_add_displacement, PNGCUTOUT_OT_apply_modifiers, PNGCUTOUT_OT_load,
            PNGCUTOUT_OT_retrace, PNGCUTOUT_PT_panel)
 
 

@@ -40,6 +40,10 @@ Overlap clamping is off for newly added cutout bevels so the requested width is 
 
 Version 1.7.2 fixes the Apply Modifiers waiting handler on Blender 5.3.
 
+Version 1.8 adds **Surface Detail**. **Add Weighted Normals** creates a native Weighted Normal modifier with adjustable face weighting. This changes shading without changing the silhouette. **Add Image Displacement** adds simple subdivision and a Displace modifier using the source PNG's luminance. Set **Displacement strength (mm)**, the neutral level and detail levels in the sidebar. The front face is weighted for displacement, fading toward the back. You can choose a separate grayscale height image.
+
+Increasing detail levels can greatly increase memory use. Save before applying the modifier stack. For a color illustration, a dedicated grayscale height map usually gives more predictable relief.
+
 With no cutout selected, the sidebar values are used for the next import. Pack image controls packing on import.
 
 ## Controls
