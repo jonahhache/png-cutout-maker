@@ -34,6 +34,8 @@ Version 1.4 interpolates the PNG alpha boundary for smoother contours. Start wit
 
 Version 1.5 adds **Clean gaps (pixels)** to close narrow alpha cracks before tracing. Try 3–6 pixels for noisy borders, then retrace. Larger values can close intentional small openings. Beveling now targets the front and back rims, with overlap clamping enabled.
 
+Version 1.6 adds **Apply Bevel to Mesh**. Select the cutout and set the bevel width before applying. This bakes the modifier into editable geometry. Blender displays a waiting message while applying. Save your work first, especially with dense meshes.
+
 With no cutout selected, the sidebar values are used for the next import. Pack image controls packing on import.
 
 ## Controls

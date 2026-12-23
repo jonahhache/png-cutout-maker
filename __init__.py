@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PNG Cutout Maker",
     "author": "Codex",
-    "version": (1, 5, 0),
+    "version": (1, 6, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > PNG Cutout",
     "description": "Create solid, UV-mapped cutouts from PNG alpha",
@@ -9,6 +9,7 @@ bl_info = {
 }
 
 import math
+import blf
 from collections import defaultdict
 import bpy
 import bmesh
@@ -388,7 +389,7 @@ def update_bevel(settings, context):
 class PNGCUTOUT_PG_settings(bpy.types.PropertyGroup):
     width: FloatProperty(name="Image width (m)", default=2, min=0.001, max=1000, update=update_width)
     thickness: FloatProperty(name="Thickness (mm)", default=12, min=0.01, max=1000, update=update_thickness)
-    bevel: FloatProperty(name="Bevel (mm)", default=1, min=0, max=100, update=update_bevel)
+    bevel: FloatProperty(name="Bevel width (mm)", default=1, min=0, max=100, update=update_bevel)
     threshold: FloatProperty(name="Alpha cutoff", default=0.5, min=0.01, max=1)
     tolerance: FloatProperty(name="Trace tolerance (pixels)", default=0.35, min=0.1, max=10)
     smoothing: FloatProperty(name="Smooth radius (pixels)", default=8, min=0, max=100)
@@ -448,11 +449,77 @@ class PNGCUTOUT_PT_panel(bpy.types.Panel):
         draw_options(self.layout, settings)
         self.layout.operator("object.png_cutout_load", text="Load Selected Settings")
         self.layout.operator("object.png_cutout_retrace", text="Retrace Selected Cutout")
+        self.layout.operator("object.png_cutout_apply_bevel", text="Apply Bevel to Mesh", icon="CHECKMARK")
         self.layout.label(text="Width, thickness and bevel update live")
         op = self.layout.operator(PNGCUTOUT_OT_import.bl_idname, icon="IMAGE_DATA")
         for name in ("width", "thickness", "bevel", "threshold", "tolerance",
                      "smoothing", "cleanup", "holes", "pack"):
             setattr(op, name, getattr(settings, name))
+
+
+class PNGCUTOUT_OT_apply_bevel(bpy.types.Operator):
+    bl_idname = "object.png_cutout_apply_bevel"
+    bl_label = "Apply Bevel to Mesh"
+    bl_description = "Bake the cutout bevel into the selected mesh"
+    bl_options = {"REGISTER", "UNDO"}
+    _timer = None
+    _handler = None
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return bool(context.mode == "OBJECT" and obj and obj.type == "MESH"
+                    and obj.modifiers.get("Soft cut edges"))
+
+    def execute(self, context):
+        obj = context.active_object
+        mod = obj.modifiers.get("Soft cut edges")
+        if not mod or mod.type != "BEVEL":
+            self.report({"ERROR"}, "No cutout bevel modifier")
+            return {"CANCELLED"}
+        try:
+            if obj.data.users > 1:
+                obj.data = obj.data.copy()
+            if mod.limit_method != "WEIGHT":
+                mark_rim_edges(obj.data)
+                mod.limit_method = "WEIGHT"
+            mod.profile = 0.5
+            with context.temp_override(object=obj, active_object=obj):
+                result = bpy.ops.object.modifier_apply(modifier=mod.name)
+            if "FINISHED" not in result:
+                raise RuntimeError("Blender could not apply the bevel")
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+    def draw_wait(self):
+        font = 0
+        blf.size(font, 22)
+        blf.position(font, 32, 64, 0)
+        blf.draw(font, "Please wait — applying bevel to mesh...")
+
+    def invoke(self, context, event):
+        if not context.window or not context.area or context.area.type != "VIEW_3D":
+            return self.execute(context)
+        self._handler = bpy.types.SpaceView3D.draw_handler_add(
+            self.draw_wait, (), "WINDOW", "POST_PIXEL")
+        self._timer = context.window_manager.event_timer_add(0.35, window=context.window)
+        context.window_manager.modal_handler_add(self)
+        context.area.tag_redraw()
+        return {"RUNNING_MODAL"}
+
+    def modal(self, context, event):
+        if event.type != "TIMER" or event.timer != self._timer:
+            return {"RUNNING_MODAL"}
+        try:
+            return self.execute(context)
+        finally:
+            context.window_manager.event_timer_remove(self._timer)
+            bpy.types.SpaceView3D.draw_handler_remove(self._handler, "WINDOW")
+            self._timer = self._handler = None
+            if context.area:
+                context.area.tag_redraw()
 
 
 class PNGCUTOUT_OT_load(bpy.types.Operator):
@@ -528,7 +595,7 @@ class PNGCUTOUT_OT_retrace(bpy.types.Operator):
         return {"FINISHED"}
 
 
-classes = (PNGCUTOUT_PG_settings, PNGCUTOUT_OT_import, PNGCUTOUT_OT_load,
+classes = (PNGCUTOUT_PG_settings, PNGCUTOUT_OT_import, PNGCUTOUT_OT_apply_bevel, PNGCUTOUT_OT_load,
            PNGCUTOUT_OT_retrace, PNGCUTOUT_PT_panel)
 
 
