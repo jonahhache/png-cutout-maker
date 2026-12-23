@@ -32,6 +32,8 @@ In version 1.3, select a cutout in Object Mode and click **Load Selected Setting
 
 Version 1.4 interpolates the PNG alpha boundary for smoother contours. Start with an alpha cutoff of 0.5, a trace tolerance of 0.5 pixels and a smooth radius of 1.5 pixels. Use **Retrace Selected Cutout** to apply the new tracing to an existing cutout. Large smoothing radii can erase small details.
 
+Version 1.5 adds **Clean gaps (pixels)** to close narrow alpha cracks before tracing. Try 3–6 pixels for noisy borders, then retrace. Larger values can close intentional small openings. Beveling now targets the front and back rims, with overlap clamping enabled.
+
 With no cutout selected, the sidebar values are used for the next import. Pack image controls packing on import.
 
 ## Controls

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PNG Cutout Maker",
     "author": "Codex",
-    "version": (1, 4, 0),
+    "version": (1, 5, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > PNG Cutout",
     "description": "Create solid, UV-mapped cutouts from PNG alpha",
@@ -15,7 +15,7 @@ import bmesh
 import numpy as np
 from mathutils import Matrix
 from bpy_extras.io_utils import ImportHelper
-from bpy.props import BoolProperty, FloatProperty, PointerProperty, StringProperty
+from bpy.props import BoolProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 
 
 def signed_area(points):
@@ -173,7 +173,43 @@ def make_materials(image):
     return front, edge
 
 
-def create_cutout(context, image, width, thickness, bevel, threshold, tolerance, smoothing, holes):
+def mark_rim_edges(mesh):
+    """Bevel only the cap-to-wall rims, leaving the silhouette corners alone."""
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.normal_update()
+    weight = bm.edges.layers.float.get("bevel_weight_edge")
+    if weight is None:
+        weight = bm.edges.layers.float.new("bevel_weight_edge")
+    for edge in bm.edges:
+        normals = [abs(f.normal.y) for f in edge.link_faces]
+        edge[weight] = 1.0 if len(normals) == 2 and max(normals) > 0.99 and min(normals) < 0.1 else 0.0
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.update()
+
+
+def close_alpha_gaps(alpha, radius):
+    """Grayscale morphological closing removes narrow transparent cracks."""
+    radius = int(radius)
+    if radius <= 0:
+        return alpha
+    result = alpha
+    for operation, pad_value in ((np.maximum, 0), (np.minimum, 1)):
+        for axis in (0, 1):
+            pads = [(0, 0), (0, 0)]
+            pads[axis] = (radius, radius)
+            padded = np.pad(result, pads, constant_values=pad_value)
+            out = result.copy()
+            for shift in range(2*radius+1):
+                part = (padded[shift:shift+result.shape[0], :] if axis == 0
+                        else padded[:, shift:shift+result.shape[1]])
+                operation(out, part, out=out)
+            result = out
+    return result
+
+
+def create_cutout(context, image, width, thickness, bevel, threshold, tolerance, smoothing, holes, cleanup=3):
     w, h = image.size
     if not w or not h:
         raise ValueError("Image has no pixels")
@@ -185,7 +221,12 @@ def create_cutout(context, image, width, thickness, bevel, threshold, tolerance,
     mask = alpha >= threshold
     if not mask.any() or mask.all():
         raise ValueError("PNG must contain transparent and visible pixels")
+    alpha = close_alpha_gaps(alpha, max(1, round(cleanup/stride)) if cleanup else 0)
     loops = trace_alpha(alpha, threshold, tolerance/stride, smoothing/stride)
+    if cleanup:
+        # Discard tiny enclosed pinholes while keeping the outer silhouette.
+        loops = [p for p in loops if signed_area(p) > 0
+                 or abs(signed_area(p)) > max(4, (cleanup/stride*2)**2)]
     if not loops:
         raise ValueError("No usable outline found")
     if not holes:
@@ -243,12 +284,13 @@ def create_cutout(context, image, width, thickness, bevel, threshold, tolerance,
         for li in poly.loop_indices:
             co = mesh.vertices[mesh.loops[li].vertex_index].co
             uv.data[li].uv = (co.x/width+.5, co.z/height+.5)
+    mark_rim_edges(mesh)
     if bevel > 0:
         mod = obj.modifiers.new("Soft cut edges", "BEVEL")
         mod.width = bevel
         mod.segments = 4
         mod.harden_normals = True
-        mod.limit_method = "ANGLE"
+        mod.limit_method = "WEIGHT"
         mod.material = 1
         mod.use_clamp_overlap = True
     for old in context.selected_objects:
@@ -260,7 +302,7 @@ def create_cutout(context, image, width, thickness, bevel, threshold, tolerance,
 
 def draw_options(layout, settings):
     for name in ("width", "thickness", "bevel", "threshold", "tolerance",
-                 "smoothing", "holes", "pack"):
+                 "smoothing", "cleanup", "holes", "pack"):
         layout.prop(settings, name)
 
 
@@ -315,14 +357,17 @@ def update_selected_dimensions(settings, context, field):
     obj["png_cutout_thickness"] = new_thickness
     if field != "bevel":
         return
+    mark_rim_edges(obj.data)
     mod = obj.modifiers.get("Soft cut edges")
     if not mod and settings.bevel > 0:
         mod = obj.modifiers.new("Soft cut edges", "BEVEL")
         mod.segments = 4
-        mod.limit_method = "ANGLE"
+        mod.limit_method = "WEIGHT"
         mod.material = 1
         mod.harden_normals = True
     if mod:
+        mod.limit_method = "WEIGHT"
+        mod.profile = 0.5
         mod.width = settings.bevel / 1000
         mod.show_viewport = settings.bevel > 0
         mod.show_render = settings.bevel > 0
@@ -347,6 +392,7 @@ class PNGCUTOUT_PG_settings(bpy.types.PropertyGroup):
     threshold: FloatProperty(name="Alpha cutoff", default=0.5, min=0.01, max=1)
     tolerance: FloatProperty(name="Trace tolerance (pixels)", default=0.35, min=0.1, max=10)
     smoothing: FloatProperty(name="Smooth radius (pixels)", default=8, min=0, max=100)
+    cleanup: IntProperty(name="Clean gaps (pixels)", default=3, min=0, max=20)
     holes: BoolProperty(name="Keep transparent holes", default=True)
     pack: BoolProperty(name="Pack image in blend", default=True)
 
@@ -363,6 +409,7 @@ class PNGCUTOUT_OT_import(bpy.types.Operator, ImportHelper):
     threshold: FloatProperty(name="Alpha cutoff", default=0.5, min=0.01, max=1)
     tolerance: FloatProperty(name="Trace tolerance (pixels)", default=0.35, min=0.1, max=10)
     smoothing: FloatProperty(name="Smooth radius (pixels)", default=8, min=0, max=100)
+    cleanup: IntProperty(name="Clean gaps (pixels)", default=3, min=0, max=20)
     holes: BoolProperty(name="Keep transparent holes", default=True)
     pack: BoolProperty(name="Pack image in blend", default=True)
 
@@ -377,8 +424,8 @@ class PNGCUTOUT_OT_import(bpy.types.Operator, ImportHelper):
             image = bpy.data.images.load(self.filepath, check_existing=True)
             obj = create_cutout(context, image, self.width, self.thickness/1000,
                                 self.bevel/1000, self.threshold, self.tolerance,
-                                self.smoothing, self.holes)
-            for field in ("threshold", "tolerance", "smoothing", "holes", "pack"):
+                                self.smoothing, self.holes, self.cleanup)
+            for field in ("threshold", "tolerance", "smoothing", "cleanup", "holes", "pack"):
                 obj["png_cutout_" + field] = getattr(self, field)
             if self.pack and not image.packed_file:
                 image.pack()
@@ -404,7 +451,7 @@ class PNGCUTOUT_PT_panel(bpy.types.Panel):
         self.layout.label(text="Width, thickness and bevel update live")
         op = self.layout.operator(PNGCUTOUT_OT_import.bl_idname, icon="IMAGE_DATA")
         for name in ("width", "thickness", "bevel", "threshold", "tolerance",
-                     "smoothing", "holes", "pack"):
+                     "smoothing", "cleanup", "holes", "pack"):
             setattr(op, name, getattr(settings, name))
 
 
@@ -425,7 +472,7 @@ class PNGCUTOUT_OT_load(bpy.types.Operator):
             s.thickness = obj["png_cutout_thickness"] * 1000
             mod = obj.modifiers.get("Soft cut edges")
             s.bevel = mod.width * 1000 if mod and mod.show_viewport else 0
-            for field in ("threshold", "tolerance", "smoothing", "holes", "pack"):
+            for field in ("threshold", "tolerance", "smoothing", "cleanup", "holes", "pack"):
                 if "png_cutout_" + field in obj:
                     setattr(s, field, obj["png_cutout_" + field])
         finally:
@@ -451,7 +498,7 @@ class PNGCUTOUT_OT_retrace(bpy.types.Operator):
         try:
             temp = create_cutout(context, image, s.width, s.thickness / 1000,
                                  s.bevel / 1000, s.threshold, s.tolerance,
-                                 s.smoothing, s.holes)
+                                 s.smoothing, s.holes, s.cleanup)
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
@@ -472,7 +519,7 @@ class PNGCUTOUT_OT_retrace(bpy.types.Operator):
                 bpy.data.materials.remove(mat)
         obj["png_cutout_width"] = s.width
         obj["png_cutout_thickness"] = s.thickness / 1000
-        for field in ("threshold", "tolerance", "smoothing", "holes", "pack"):
+        for field in ("threshold", "tolerance", "smoothing", "cleanup", "holes", "pack"):
             obj["png_cutout_" + field] = getattr(s, field)
         for other in context.selected_objects:
             other.select_set(False)
