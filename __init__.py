@@ -1,5 +1,5 @@
 bl_info = {
-    "name": "PNG Cutout Maker",
+    "name": "PNG Cutout Maker Public",
     "author": "Codex",
     "version": (1, 9, 1),
     "blender": (4, 2, 0),
@@ -571,7 +571,7 @@ class PNGCUTOUT_PUBLIC_PT_panel(bpy.types.Panel):
     bl_category = "PNG Cutout"
 
     def draw(self, context):
-        settings = context.scene.png_cutout_settings
+        settings = context.scene.png_cutout_public_settings
         self.layout.label(text="Selected cutout or next import")
         draw_options(self.layout, settings)
         self.layout.operator("object.png_cutout_public_load", text="Load Selected Settings")
@@ -587,8 +587,8 @@ class PNGCUTOUT_PUBLIC_PT_panel(bpy.types.Panel):
             if mat and mat.use_nodes:
                 relief = mat.node_tree.nodes.get("Cutout Height Displacement")
         if relief:
-            box.prop(context.scene.png_cutout_settings, "height_scale")
-            box.prop(context.scene.png_cutout_settings, "height_invert")
+            box.prop(context.scene.png_cutout_public_settings, "height_scale")
+            box.prop(context.scene.png_cutout_public_settings, "height_invert")
             bump = mat.node_tree.nodes.get("Cutout Surface Bump")
             if bump:
                 box.prop(bump.inputs["Strength"], "default_value", text="Bump strength")
@@ -1185,7 +1185,7 @@ class PNGCUTOUT_PUBLIC_OT_load(bpy.types.Operator):
         if not identify_cutout(obj):
             self.report({"WARNING"}, "Select a PNG cutout first")
             return {"CANCELLED"}
-        s = context.scene.png_cutout_settings
+        s = context.scene.png_cutout_public_settings
         _syncing = True
         try:
             s.width = obj["png_cutout_width"]
@@ -1212,7 +1212,7 @@ class PNGCUTOUT_PUBLIC_OT_retrace(bpy.types.Operator):
         if not image:
             self.report({"ERROR"}, "Source image is missing")
             return {"CANCELLED"}
-        s = context.scene.png_cutout_settings
+        s = context.scene.png_cutout_public_settings
         try:
             temp = create_cutout(context, image, s.width, s.thickness / 1000,
                                  0.0, s.threshold, s.tolerance,
@@ -1254,17 +1254,18 @@ classes = (PNGCUTOUT_PUBLIC_PG_settings, PNGCUTOUT_PUBLIC_OT_import,
 def register():
     for cls in classes:
         bpy.utils.register_class(cls)
-    bpy.types.Scene.png_cutout_settings = PointerProperty(type=PNGCUTOUT_PUBLIC_PG_settings)
+    bpy.types.Scene.png_cutout_public_settings = PointerProperty(type=PNGCUTOUT_PUBLIC_PG_settings)
 
 
 def unregister():
     for handler in tuple(_apply_handlers):
         bpy.types.SpaceView3D.draw_handler_remove(handler, "WINDOW")
         _apply_handlers.discard(handler)
-    del bpy.types.Scene.png_cutout_settings
+    del bpy.types.Scene.png_cutout_public_settings
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 
 
 if __name__ == "__main__":
     register()
+
