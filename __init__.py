@@ -509,7 +509,7 @@ def ensure_render_displacement(obj):
     return mod
 
 
-class PNGCUTOUT_PG_settings(bpy.types.PropertyGroup):
+class PNGCUTOUT_PUBLIC_PG_settings(bpy.types.PropertyGroup):
     height_scale: FloatProperty(name="Displacement scale", min=.001, max=.04,
                                 soft_min=.001, soft_max=.04, precision=4,
                                 get=height_scale_get, set=height_scale_set)
@@ -526,8 +526,8 @@ class PNGCUTOUT_PG_settings(bpy.types.PropertyGroup):
     pack: BoolProperty(name="Pack image in blend", default=True)
 
 
-class PNGCUTOUT_OT_import(bpy.types.Operator, ImportHelper):
-    bl_idname = "import_scene.png_cutout"
+class PNGCUTOUT_PUBLIC_OT_import(bpy.types.Operator, ImportHelper):
+    bl_idname = "import_scene.png_cutout_public"
     bl_label = "Import PNG Cutout"
     bl_options = {"REGISTER", "UNDO"}
     filename_ext = ".png"
@@ -563,9 +563,9 @@ class PNGCUTOUT_OT_import(bpy.types.Operator, ImportHelper):
         return {"FINISHED"}
 
 
-class PNGCUTOUT_PT_panel(bpy.types.Panel):
+class PNGCUTOUT_PUBLIC_PT_panel(bpy.types.Panel):
     bl_label = "PNG Cutout Maker"
-    bl_idname = "PNGCUTOUT_PT_panel"
+    bl_idname = "PNGCUTOUT_PUBLIC_PT_panel"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "PNG Cutout"
@@ -574,13 +574,13 @@ class PNGCUTOUT_PT_panel(bpy.types.Panel):
         settings = context.scene.png_cutout_settings
         self.layout.label(text="Selected cutout or next import")
         draw_options(self.layout, settings)
-        self.layout.operator("object.png_cutout_load", text="Load Selected Settings")
-        self.layout.operator("object.png_cutout_retrace", text="Retrace Selected Cutout")
+        self.layout.operator("object.png_cutout_public_load", text="Load Selected Settings")
+        self.layout.operator("object.png_cutout_public_retrace", text="Retrace Selected Cutout")
         obj = context.active_object
         normal = obj.modifiers.get("Cutout Weighted Normals") if obj and obj.type == "MESH" else None
         box = self.layout.box()
         box.label(text="Surface Detail")
-        box.operator("object.png_cutout_relief_preview", text="Add Height + Bump")
+        box.operator("object.png_cutout_public_relief_preview", text="Add Height + Bump")
         relief = None
         if obj and obj.type == "MESH" and obj.data.materials:
             mat = obj.data.materials[0]
@@ -595,20 +595,20 @@ class PNGCUTOUT_PT_panel(bpy.types.Panel):
                 box.prop(bump.inputs["Distance"], "default_value", text="Bump distance")
             box.label(text="Shader displacement + bump; flat face preserved")
             box.label(text="Cycles needed for true displacement")
-            box.operator("object.png_cutout_bake_height", text="Convert Displacement to Mesh")
-        box.operator("object.png_cutout_add_normals", text="Add Weighted Normals")
+            box.operator("object.png_cutout_public_bake_height", text="Convert Displacement to Mesh")
+        box.operator("object.png_cutout_public_add_normals", text="Add Weighted Normals")
         if normal:
             box.prop(normal, "weight", text="Face weighting")
-        self.layout.operator("object.png_cutout_apply_modifiers", text="Apply Modifiers", icon="CHECKMARK")
+        self.layout.operator("object.png_cutout_public_apply_modifiers", text="Apply Modifiers", icon="CHECKMARK")
         self.layout.label(text="Width and thickness update live")
-        op = self.layout.operator(PNGCUTOUT_OT_import.bl_idname, icon="IMAGE_DATA")
+        op = self.layout.operator(PNGCUTOUT_PUBLIC_OT_import.bl_idname, icon="IMAGE_DATA")
         for name in ("width", "thickness", "threshold", "tolerance",
                      "smoothing", "cleanup", "holes", "pack"):
             setattr(op, name, getattr(settings, name))
 
 
-class PNGCUTOUT_OT_bake_height(bpy.types.Operator):
-    bl_idname = "object.png_cutout_bake_height"
+class PNGCUTOUT_PUBLIC_OT_bake_height(bpy.types.Operator):
+    bl_idname = "object.png_cutout_public_bake_height"
     bl_label = "Bake Height to Mesh"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -916,8 +916,8 @@ def refine_relief_front(mesh):
     mesh.update()
 
 
-class PNGCUTOUT_OT_relief_preview(bpy.types.Operator):
-    bl_idname = "object.png_cutout_relief_preview"
+class PNGCUTOUT_PUBLIC_OT_relief_preview(bpy.types.Operator):
+    bl_idname = "object.png_cutout_public_relief_preview"
     bl_label = "Add Height + Bump"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -1017,8 +1017,8 @@ class PNGCUTOUT_OT_relief_preview(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class PNGCUTOUT_OT_add_normals(bpy.types.Operator):
-    bl_idname = "object.png_cutout_add_normals"
+class PNGCUTOUT_PUBLIC_OT_add_normals(bpy.types.Operator):
+    bl_idname = "object.png_cutout_public_add_normals"
     bl_label = "Add Weighted Normals"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -1052,8 +1052,8 @@ class PNGCUTOUT_OT_add_normals(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class PNGCUTOUT_OT_add_displacement(bpy.types.Operator):
-    bl_idname = "object.png_cutout_add_displacement"
+class PNGCUTOUT_PUBLIC_OT_add_displacement(bpy.types.Operator):
+    bl_idname = "object.png_cutout_public_add_displacement"
     bl_label = "Add Image Displacement"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -1102,8 +1102,8 @@ class PNGCUTOUT_OT_add_displacement(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class PNGCUTOUT_OT_apply_modifiers(bpy.types.Operator):
-    bl_idname = "object.png_cutout_apply_modifiers"
+class PNGCUTOUT_PUBLIC_OT_apply_modifiers(bpy.types.Operator):
+    bl_idname = "object.png_cutout_public_apply_modifiers"
     bl_label = "Apply Modifiers"
     bl_description = "Apply the selected mesh's modifier stack for export"
     bl_options = {"REGISTER", "UNDO"}
@@ -1175,8 +1175,8 @@ class PNGCUTOUT_OT_apply_modifiers(bpy.types.Operator):
         self.cleanup(context)
 
 
-class PNGCUTOUT_OT_load(bpy.types.Operator):
-    bl_idname = "object.png_cutout_load"
+class PNGCUTOUT_PUBLIC_OT_load(bpy.types.Operator):
+    bl_idname = "object.png_cutout_public_load"
     bl_label = "Load Selected Settings"
 
     def execute(self, context):
@@ -1198,8 +1198,8 @@ class PNGCUTOUT_OT_load(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class PNGCUTOUT_OT_retrace(bpy.types.Operator):
-    bl_idname = "object.png_cutout_retrace"
+class PNGCUTOUT_PUBLIC_OT_retrace(bpy.types.Operator):
+    bl_idname = "object.png_cutout_public_retrace"
     bl_label = "Retrace Selected Cutout"
     bl_options = {"REGISTER", "UNDO"}
 
@@ -1246,15 +1246,15 @@ class PNGCUTOUT_OT_retrace(bpy.types.Operator):
         return {"FINISHED"}
 
 
-classes = (PNGCUTOUT_PG_settings, PNGCUTOUT_OT_import,
-           PNGCUTOUT_OT_relief_preview, PNGCUTOUT_OT_bake_height, PNGCUTOUT_OT_add_normals, PNGCUTOUT_OT_apply_modifiers, PNGCUTOUT_OT_load,
-           PNGCUTOUT_OT_retrace, PNGCUTOUT_PT_panel)
+classes = (PNGCUTOUT_PUBLIC_PG_settings, PNGCUTOUT_PUBLIC_OT_import,
+           PNGCUTOUT_PUBLIC_OT_relief_preview, PNGCUTOUT_PUBLIC_OT_bake_height, PNGCUTOUT_PUBLIC_OT_add_normals, PNGCUTOUT_PUBLIC_OT_apply_modifiers, PNGCUTOUT_PUBLIC_OT_load,
+           PNGCUTOUT_PUBLIC_OT_retrace, PNGCUTOUT_PUBLIC_PT_panel)
 
 
 def register():
     for cls in classes:
         bpy.utils.register_class(cls)
-    bpy.types.Scene.png_cutout_settings = PointerProperty(type=PNGCUTOUT_PG_settings)
+    bpy.types.Scene.png_cutout_settings = PointerProperty(type=PNGCUTOUT_PUBLIC_PG_settings)
 
 
 def unregister():
