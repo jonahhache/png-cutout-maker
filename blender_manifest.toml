@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 id = "png_cutout_maker"
-version = "1.8.0"
+version = "1.9.1"
 name = "PNG Cutout Maker"
-tagline = "Create smooth, solid UV-mapped cutouts from transparent PNGs"
-maintainer = "Codex"
+tagline = "Make UV-mapped 3D cutouts from transparent PNGs"
+maintainer = "Jonah"
 type = "add-on"
 blender_version_min = "4.2.0"
 license = ["SPDX:GPL-3.0-or-later"]

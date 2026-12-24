@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PNG Cutout Maker",
     "author": "Codex",
-    "version": (1, 8, 0),
+    "version": (1, 9, 1),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > PNG Cutout",
     "description": "Create solid, UV-mapped cutouts from PNG alpha",
@@ -16,6 +16,7 @@ import bpy
 import bmesh
 import numpy as np
 from mathutils import Matrix
+from mathutils.geometry import delaunay_2d_cdt
 from bpy_extras.io_utils import ImportHelper
 from bpy.props import BoolProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 
@@ -208,7 +209,7 @@ def add_cutout_bevel(obj, width):
     mod.limit_method = "WEIGHT"
     mod.material = 1
     mod.harden_normals = True
-    mod.use_clamp_overlap = False
+    mod.use_clamp_overlap = True
     return mod
 
 
@@ -317,7 +318,7 @@ def create_cutout(context, image, width, thickness, bevel, threshold, tolerance,
 
 
 def draw_options(layout, settings):
-    for name in ("width", "thickness", "bevel", "threshold", "tolerance",
+    for name in ("width", "thickness", "threshold", "tolerance",
                  "smoothing", "cleanup", "holes", "pack"):
         layout.prop(settings, name)
 
@@ -372,34 +373,12 @@ def update_selected_dimensions(settings, context, field):
     obj.data.update()
     obj["png_cutout_width"] = new_width
     obj["png_cutout_thickness"] = new_thickness
-    if field != "bevel":
-        return
-    mod = cutout_bevel(obj)
-    if not mod and settings.bevel > 0:
-        mod = add_cutout_bevel(obj, settings.bevel / 1000)
-    if mod:
-        if mod.name == "Soft cut edges":
-            mod.use_clamp_overlap = False
-        if mod.limit_method != "WEIGHT":
-            mark_rim_edges(obj.data)
-        mod.name = "Cutout Bevel"
-        mod.limit_method = "WEIGHT"
-        mod.profile = 0.5
-        mod.width = settings.bevel / 1000
-        mod.show_viewport = settings.bevel > 0
-        mod.show_render = settings.bevel > 0
-
-
 def update_width(settings, context):
     update_selected_dimensions(settings, context, "width")
 
 
 def update_thickness(settings, context):
     update_selected_dimensions(settings, context, "thickness")
-
-
-def update_bevel(settings, context):
-    update_selected_dimensions(settings, context, "bevel")
 
 
 def displacement_strength_get(settings):
@@ -415,12 +394,71 @@ def displacement_strength_set(settings, value):
         mod.strength = value / 1000
 
 
+def height_material():
+    obj = bpy.context.active_object
+    if not obj or obj.type != "MESH" or not obj.data.materials:
+        return None
+    mat = obj.data.materials[0]
+    if mat and mat.use_nodes and mat.node_tree.nodes.get("Cutout Height Displacement"):
+        return mat
+    return None
+
+
+def ensure_height_invert(mat):
+    tree = mat.node_tree
+    node = tree.nodes.get("Cutout Height Invert")
+    if node:
+        return node
+    disp = tree.nodes.get("Cutout Height Displacement")
+    bump = tree.nodes.get("Cutout Surface Bump")
+    if not disp or not disp.inputs["Height"].is_linked:
+        return None
+    height = disp.inputs["Height"].links[0].from_socket
+    node = tree.nodes.new("ShaderNodeInvert")
+    node.name = "Cutout Height Invert"
+    node.label = "Invert height"
+    node.location = (disp.location.x - 220, disp.location.y)
+    node.inputs["Fac"].default_value = 0
+    tree.links.new(height, node.inputs["Color"])
+    tree.links.new(node.outputs["Color"], disp.inputs["Height"])
+    if bump:
+        tree.links.new(node.outputs["Color"], bump.inputs["Height"])
+    return node
+
+
+def height_scale_get(settings):
+    mat = height_material()
+    return mat.node_tree.nodes["Cutout Height Displacement"].inputs["Scale"].default_value if mat else .001
+
+
+def height_scale_set(settings, value):
+    mat = height_material()
+    if mat:
+        mat.node_tree.nodes["Cutout Height Displacement"].inputs["Scale"].default_value = value
+
+
+def height_invert_get(settings):
+    mat = height_material()
+    node = mat.node_tree.nodes.get("Cutout Height Invert") if mat else None
+    return bool(node and node.inputs["Fac"].default_value > .5)
+
+
+def height_invert_set(settings, value):
+    mat = height_material()
+    node = ensure_height_invert(mat) if mat else None
+    if node:
+        node.inputs["Fac"].default_value = 1 if value else 0
+
+
 class PNGCUTOUT_PG_settings(bpy.types.PropertyGroup):
+    height_scale: FloatProperty(name="Displacement scale", min=.001, max=.04,
+                                soft_min=.001, soft_max=.04, precision=4,
+                                get=height_scale_get, set=height_scale_set)
+    height_invert: BoolProperty(name="Invert Height", get=height_invert_get, set=height_invert_set)
     displacement_strength: FloatProperty(name="Displacement strength (mm)", min=-100, max=100,
                                         get=displacement_strength_get, set=displacement_strength_set)
     width: FloatProperty(name="Image width (m)", default=2, min=0.001, max=1000, update=update_width)
     thickness: FloatProperty(name="Thickness (mm)", default=12, min=0.01, max=1000, update=update_thickness)
-    bevel: FloatProperty(name="Bevel width (mm)", default=1, min=0, max=100, update=update_bevel)
     threshold: FloatProperty(name="Alpha cutoff", default=0.5, min=0.01, max=1)
     tolerance: FloatProperty(name="Trace tolerance (pixels)", default=0.35, min=0.1, max=10)
     smoothing: FloatProperty(name="Smooth radius (pixels)", default=8, min=0, max=100)
@@ -437,7 +475,6 @@ class PNGCUTOUT_OT_import(bpy.types.Operator, ImportHelper):
     filter_glob: StringProperty(default="*.png", options={"HIDDEN"})
     width: FloatProperty(name="Image width (m)", default=2, min=0.001, max=1000)
     thickness: FloatProperty(name="Thickness (mm)", default=12, min=0.01, max=1000)
-    bevel: FloatProperty(name="Bevel (mm)", default=1, min=0, max=100)
     threshold: FloatProperty(name="Alpha cutoff", default=0.5, min=0.01, max=1)
     tolerance: FloatProperty(name="Trace tolerance (pixels)", default=0.35, min=0.1, max=10)
     smoothing: FloatProperty(name="Smooth radius (pixels)", default=8, min=0, max=100)
@@ -455,7 +492,7 @@ class PNGCUTOUT_OT_import(bpy.types.Operator, ImportHelper):
         try:
             image = bpy.data.images.load(self.filepath, check_existing=True)
             obj = create_cutout(context, image, self.width, self.thickness/1000,
-                                self.bevel/1000, self.threshold, self.tolerance,
+                                0.0, self.threshold, self.tolerance,
                                 self.smoothing, self.holes, self.cleanup)
             for field in ("threshold", "tolerance", "smoothing", "cleanup", "holes", "pack"):
                 obj["png_cutout_" + field] = getattr(self, field)
@@ -480,34 +517,423 @@ class PNGCUTOUT_PT_panel(bpy.types.Panel):
         draw_options(self.layout, settings)
         self.layout.operator("object.png_cutout_load", text="Load Selected Settings")
         self.layout.operator("object.png_cutout_retrace", text="Retrace Selected Cutout")
-        self.layout.operator("object.png_cutout_add_bevel", text="Add Bevel Modifier", icon="MOD_BEVEL")
-        mod = cutout_bevel(context.active_object) if context.active_object and context.active_object.type == "MESH" else None
-        if mod:
-            self.layout.prop(mod, "segments", text="Bevel segments")
-            self.layout.prop(mod, "use_clamp_overlap", text="Clamp overlap")
         obj = context.active_object
         normal = obj.modifiers.get("Cutout Weighted Normals") if obj and obj.type == "MESH" else None
-        displace = obj.modifiers.get("Cutout Displacement") if obj and obj.type == "MESH" else None
         box = self.layout.box()
         box.label(text="Surface Detail")
+        box.operator("object.png_cutout_relief_preview", text="Add Height + Bump")
+        relief = None
+        if obj and obj.type == "MESH" and obj.data.materials:
+            mat = obj.data.materials[0]
+            if mat and mat.use_nodes:
+                relief = mat.node_tree.nodes.get("Cutout Height Displacement")
+        if relief:
+            box.prop(context.scene.png_cutout_settings, "height_scale")
+            box.prop(context.scene.png_cutout_settings, "height_invert")
+            bump = mat.node_tree.nodes.get("Cutout Surface Bump")
+            if bump:
+                box.prop(bump.inputs["Strength"], "default_value", text="Bump strength")
+                box.prop(bump.inputs["Distance"], "default_value", text="Bump distance")
+            box.label(text="Shader displacement + bump; flat face preserved")
+            box.label(text="Cycles needed for true displacement")
+            box.operator("object.png_cutout_bake_height", text="Convert Displacement to Mesh")
         box.operator("object.png_cutout_add_normals", text="Add Weighted Normals")
         if normal:
             box.prop(normal, "weight", text="Face weighting")
-        box.operator("object.png_cutout_add_displacement", text="Add Image Displacement")
-        if displace:
-            box.prop(context.scene.png_cutout_settings, "displacement_strength")
-            box.prop(displace, "mid_level", text="Neutral level")
-            if displace.texture:
-                box.prop(displace.texture, "image", text="Height image")
-            detail = obj.modifiers.get("Cutout Detail")
-            if detail:
-                box.prop(detail, "levels", text="Detail levels")
         self.layout.operator("object.png_cutout_apply_modifiers", text="Apply Modifiers", icon="CHECKMARK")
-        self.layout.label(text="Width, thickness and bevel update live")
+        self.layout.label(text="Width and thickness update live")
         op = self.layout.operator(PNGCUTOUT_OT_import.bl_idname, icon="IMAGE_DATA")
-        for name in ("width", "thickness", "bevel", "threshold", "tolerance",
+        for name in ("width", "thickness", "threshold", "tolerance",
                      "smoothing", "cleanup", "holes", "pack"):
             setattr(op, name, getattr(settings, name))
+
+
+class PNGCUTOUT_OT_bake_height(bpy.types.Operator):
+    bl_idname = "object.png_cutout_bake_height"
+    bl_label = "Bake Height to Mesh"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return bool(context.mode == "OBJECT" and obj and obj.type == "MESH"
+                    and obj.data.materials)
+
+    def execute(self, context):
+        source = context.active_object
+        front = source.data.materials[0]
+        if not front or not front.use_nodes:
+            self.report({"ERROR"}, "Height material missing")
+            return {"CANCELLED"}
+        tree = front.node_tree
+        disp = tree.nodes.get("Cutout Height Displacement")
+        invert = tree.nodes.get("Cutout Height Invert")
+        bw = next((n for n in tree.nodes if n.type == "RGBTOBW"
+                   and disp and any((l.to_node == disp and l.to_socket.name == "Height")
+                                    or (invert and l.to_node == invert)
+                                    for l in n.outputs["Val"].links)), None)
+        tex = next((n for n in tree.nodes if n.type == "TEX_IMAGE" and n.image), None)
+        if not disp or not bw or not tex or not source.data.uv_layers.active:
+            self.report({"ERROR"}, "Create a height preview first")
+            return {"CANCELLED"}
+        image = tex.image
+        width, height = image.size
+        if not width or not height:
+            self.report({"ERROR"}, "Height image has no pixels")
+            return {"CANCELLED"}
+        # Bake the evaluated perimeter bevel before sampling relief.
+        temp = source.copy()
+        temp.data = source.data
+        context.collection.objects.link(temp)
+        try:
+            for mod in list(temp.modifiers):
+                if mod.type != "BEVEL" and mod.name != "Cutout Relief Detail":
+                    temp.modifiers.remove(mod)
+            context.view_layer.update()
+            dg = context.evaluated_depsgraph_get()
+            mesh = bpy.data.meshes.new_from_object(temp.evaluated_get(dg),
+                                                  preserve_all_data_layers=True, depsgraph=dg)
+        finally:
+            bpy.data.objects.remove(temp, do_unlink=True)
+        mat = None
+        try:
+            refine_relief_front(mesh)
+            uv = mesh.uv_layers.active.data
+            ids, coords = [], []
+            for face in mesh.polygons:
+                if face.material_index == 0 and face.normal.y < -.999:
+                    for li in face.loop_indices:
+                        ids.append(mesh.loops[li].vertex_index)
+                        coords.append(tuple(uv[li].uv))
+            if not ids:
+                raise ValueError("No planar front face found")
+            ids = np.asarray(ids, dtype=np.int32)
+            coords = np.asarray(coords, dtype=np.float32)
+            unique, first = np.unique(ids, return_index=True)
+            coords = coords[first]
+            pixels = np.empty(width * height * 4, dtype=np.float32)
+            image.pixels.foreach_get(pixels)
+            rgb = pixels.reshape(height, width, 4)[:, :, :3]
+            x = np.clip(coords[:, 0] * width - .5, 0, width - 1)
+            y = np.clip(coords[:, 1] * height - .5, 0, height - 1)
+            x0, y0 = x.astype(int), y.astype(int)
+            x1, y1 = np.minimum(x0 + 1, width - 1), np.minimum(y0 + 1, height - 1)
+            fx, fy = (x - x0)[:, None], (y - y0)[:, None]
+            sample = ((1-fy) * ((1-fx)*rgb[y0, x0] + fx*rgb[y0, x1])
+                      + fy * ((1-fx)*rgb[y1, x0] + fx*rgb[y1, x1]))
+            luminance = sample @ np.array([.2126, .7152, .0722])
+            if invert and invert.inputs["Fac"].default_value > .5:
+                luminance = 1 - luminance
+            bm = bmesh.new()
+            bm.from_mesh(mesh)
+            boundary = [(tuple(e.verts[0].co), tuple(e.verts[1].co))
+                        for e in bm.edges if len({f.material_index for f in e.link_faces}) > 1]
+            bm.free()
+            positions = np.asarray([tuple(mesh.vertices[int(i)].co) for i in unique])
+            fade = np.ones(len(unique))
+            if boundary:
+                segments = np.asarray(boundary)
+                a = segments[:, 0, :][:, [0, 2]]
+                v = segments[:, 1, :][:, [0, 2]] - a
+                denom = np.maximum((v*v).sum(axis=1), 1e-15)
+                span = float(np.ptp(positions[:, 0]))
+                fade_width = max(span * .01, 1e-6)
+                for start in range(0, len(unique), 256):
+                    q = positions[start:start+256, :][:, [0, 2]][:, None, :] - a
+                    t = np.clip((q*v).sum(axis=2) / denom, 0, 1)
+                    distance = np.sqrt(((q-t[:, :, None]*v)**2).sum(axis=2).min(axis=1))
+                    f = np.clip(distance / fade_width, 0, 1)
+                    fade[start:start+256] = f*f*(3-2*f)
+            amount = (luminance - disp.inputs["Midlevel"].default_value)
+            amount *= disp.inputs["Scale"].default_value * fade
+            for i, delta in zip(unique, amount):
+                mesh.vertices[int(i)].co.y -= float(delta)
+            mesh.update()
+            for face in mesh.polygons:
+                if face.material_index == 0:
+                    face.use_smooth = True
+            mesh.update()
+            mat = front.copy()
+            mat.name = "Cutout Baked Height"
+            mesh.materials[0] = mat
+            output = next(n for n in mat.node_tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output)
+            for link in list(output.inputs["Displacement"].links):
+                mat.node_tree.links.remove(link)
+            baked_node = mat.node_tree.nodes.get("Cutout Height Displacement")
+            if baked_node:
+                mat.node_tree.nodes.remove(baked_node)
+            mat.displacement_method = "BUMP"
+            source.data = mesh
+            for mod in list(source.modifiers):
+                if mod.type == "BEVEL" or mod.name in {"Cutout Relief Detail", "Cutout Weighted Normals"}:
+                    source.modifiers.remove(mod)
+        except Exception as exc:
+            if mesh.users == 0:
+                bpy.data.meshes.remove(mesh)
+            if mat and mat.users == 0:
+                bpy.data.materials.remove(mat)
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+def refine_relief_front(mesh):
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(mesh)
+        bm.normal_update()
+        initial_span = max(v.co.x for v in bm.verts) - min(v.co.x for v in bm.verts)
+        boundary_spacing = max(initial_span / 384, 1e-6)
+        for _ in range(12):
+            cap_faces = [f for f in bm.faces if f.material_index == 0 and f.normal.y < -.999]
+            cap_set = set(cap_faces)
+            rim_edges = [e for e in bm.edges
+                         if any(f in cap_set for f in e.link_faces)
+                         and not all(f in cap_set for f in e.link_faces)]
+            long_rim_edges = [e for e in rim_edges if e.calc_length() > boundary_spacing]
+            if not long_rim_edges:
+                break
+            if len(bm.verts) + len(long_rim_edges) > 150000:
+                break
+            bmesh.ops.subdivide_edges(bm, edges=long_rim_edges, cuts=1,
+                                      use_grid_fill=True)
+            bm.normal_update()
+        faces = [f for f in bm.faces if f.material_index == 0 and f.normal.y < -.999]
+        if not faces:
+            raise ValueError("No planar front face found")
+        face_set = set(faces)
+        boundary = [e for e in bm.edges
+                    if any(f in face_set for f in e.link_faces)
+                    and not all(f in face_set for f in e.link_faces)]
+        if not boundary:
+            raise ValueError("Could not find the PNG silhouette and hole boundaries")
+
+        bm.verts.ensure_lookup_table()
+        bm.verts.index_update()
+        adjacency = {}
+        for edge in boundary:
+            a, b = edge.verts
+            adjacency.setdefault(a, []).append(b)
+            adjacency.setdefault(b, []).append(a)
+        if any(len(neighbors) != 2 for neighbors in adjacency.values()):
+            raise ValueError("The PNG boundary is not a set of closed loops")
+        loops, unseen = [], set(adjacency)
+        while unseen:
+            start = min(unseen, key=lambda v: v.index)
+            loop, previous, current = [], None, start
+            while True:
+                loop.append(current)
+                unseen.discard(current)
+                neighbors = adjacency[current]
+                following = neighbors[0] if neighbors[0] is not previous else neighbors[1]
+                previous, current = current, following
+                if current is start:
+                    break
+                if current not in unseen:
+                    raise ValueError("The PNG boundary contains a broken loop")
+            loops.append(loop)
+
+        xmin = min(v.co.x for loop in loops for v in loop)
+        xmax = max(v.co.x for loop in loops for v in loop)
+        zmin = min(v.co.z for loop in loops for v in loop)
+        zmax = max(v.co.z for loop in loops for v in loop)
+        span_x, span_z = xmax-xmin, zmax-zmin
+        if span_x <= 1e-8 or span_z <= 1e-8:
+            raise ValueError("The PNG front face has no usable area")
+
+        def loop_area(points):
+            return sum(a[0] * b[1] - b[0] * a[1]
+                       for a, b in zip(points, points[1:] + points[:1])) * .5
+
+        def point_in_loop(x, z, points):
+            inside = False
+            for a, b in zip(points, points[1:] + points[:1]):
+                if (a[1] > z) != (b[1] > z):
+                    hit_x = (b[0]-a[0]) * (z-a[1]) / (b[1]-a[1]) + a[0]
+                    if x < hit_x:
+                        inside = not inside
+            return inside
+
+        loop_points = [[(v.co.x, v.co.z) for v in loop] for loop in loops]
+        cdt_loops = []
+        for i, points in enumerate(loop_points):
+            probe = points[0]
+            depth = sum(point_in_loop(probe[0], probe[1], other)
+                        for j, other in enumerate(loop_points) if j != i)
+            wants_ccw = depth % 2 == 0
+            is_ccw = loop_area(points) > 0
+            ordered = list(loops[i])
+            if wants_ccw != is_ccw:
+                ordered.reverse()
+            cdt_loops.append(ordered)
+
+        def make_grid(resolution):
+            rz = max(2, round(resolution * span_z / span_x))
+            step_x, step_z = span_x / resolution, span_z / rz
+            points = []
+            for iz in range(1, rz):
+                z = zmin + step_z * iz
+                crossings = []
+                for loop in loop_points:
+                    for a, b in zip(loop, loop[1:] + loop[:1]):
+                        if (a[1] > z) != (b[1] > z):
+                            crossings.append((b[0]-a[0]) * (z-a[1]) / (b[1]-a[1]) + a[0])
+                crossings.sort()
+                for left, right in zip(crossings[::2], crossings[1::2]):
+                    first = max(1, math.floor((left-xmin) / step_x) + 1)
+                    last = min(resolution-1, math.ceil((right-xmin) / step_x) - 1)
+                    for ix in range(first, last+1):
+                        x = xmin + step_x * ix
+                        if left < x < right:
+                            points.append((x, z))
+            return points, rz
+
+        resolution_x = 384
+        grid_points, resolution_z = make_grid(resolution_x)
+        boundary_verts = sorted(adjacency, key=lambda v: v.index)
+        if len(boundary_verts) + len(grid_points) > 150000:
+            factor = math.sqrt(150000 / (len(boundary_verts) + len(grid_points)))
+            resolution_x = max(64, int(resolution_x * factor))
+            grid_points, resolution_z = make_grid(resolution_x)
+        if len(boundary_verts) + len(grid_points) > 150000:
+            raise ValueError("PNG boundary is too detailed for the relief mesh safety limit")
+
+        coords = [(v.co.x, v.co.z) for v in boundary_verts] + grid_points
+        indices = {v: i for i, v in enumerate(boundary_verts)}
+        constraints = [(indices[e.verts[0]], indices[e.verts[1]]) for e in boundary]
+        loop_faces = [[indices[v] for v in loop] for loop in cdt_loops]
+        cdt_coords, _, triangles, original_vertices, *_ = delaunay_2d_cdt(
+            coords, constraints, loop_faces, 3, 1e-8)
+        triangles = [tri for tri in triangles if len(tri) == 3]
+        if not triangles:
+            raise ValueError("Could not triangulate the PNG front face")
+
+        old_front = list(faces)
+        bmesh.ops.delete(bm, geom=old_front, context="FACES")
+        loose_edges = [e for e in bm.edges if not e.link_faces]
+        if loose_edges:
+            bmesh.ops.delete(bm, geom=loose_edges, context="EDGES")
+        loose_verts = [v for v in bm.verts if not v.link_edges]
+        if loose_verts:
+            bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
+        bm.verts.ensure_lookup_table()
+
+        input_vertex_map = list(boundary_verts)
+        front_y = sum(v.co.y for v in boundary_verts) / len(boundary_verts)
+        input_vertex_map.extend(bm.verts.new((x, front_y, z)) for x, z in grid_points)
+        vertex_map = {}
+        for i, source_ids in enumerate(original_vertices):
+            if source_ids:
+                vertex_map[i] = input_vertex_map[source_ids[0]]
+            else:
+                vertex_map[i] = bm.verts.new((cdt_coords[i][0], front_y, cdt_coords[i][1]))
+        bm.verts.ensure_lookup_table()
+        uv_layer = bm.loops.layers.uv.active
+        new_faces = []
+        for tri in triangles:
+            try:
+                face = bm.faces.new([vertex_map[i] for i in tri])
+            except ValueError:
+                continue
+            if face.normal.y > 0:
+                face.normal_flip()
+            face.material_index = 0
+            face.smooth = True
+            if uv_layer:
+                for loop in face.loops:
+                    loop[uv_layer].uv = (loop.vert.co.x / span_x + .5,
+                                         loop.vert.co.z / span_z + .5)
+            new_faces.append(face)
+        if not new_faces:
+            raise ValueError("Could not build the PNG relief surface")
+        bm.normal_update()
+        bm.to_mesh(mesh)
+    finally:
+        bm.free()
+    mesh.update()
+    for face in mesh.polygons:
+        if face.material_index == 0 and face.normal.y < -.999:
+            face.use_smooth = True
+    mesh.update()
+
+
+class PNGCUTOUT_OT_relief_preview(bpy.types.Operator):
+    bl_idname = "object.png_cutout_relief_preview"
+    bl_label = "Add Height + Bump"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.mode == "OBJECT" and context.active_object
+                    and context.active_object.type == "MESH")
+
+    def execute(self, context):
+        source = context.active_object
+        if not identify_cutout(source) or not source.data.materials:
+            self.report({"ERROR"}, "Select a PNG cutout")
+            return {"CANCELLED"}
+        base_name = source.get("png_cutout_base_mesh")
+        base_mesh = bpy.data.meshes.get(base_name) if base_name else None
+        if base_mesh and base_mesh != source.data:
+            source.data = base_mesh
+        if not source.data.materials:
+            self.report({"ERROR"}, "Cutout base mesh has no material")
+            return {"CANCELLED"}
+        front = source.data.materials[0]
+        if not front or not front.use_nodes:
+            self.report({"ERROR"}, "Cutout image material is missing")
+            return {"CANCELLED"}
+        image = next((n.image for n in front.node_tree.nodes
+                      if n.type == "TEX_IMAGE" and n.image), None)
+        if not image:
+            self.report({"ERROR"}, "Source image is missing")
+            return {"CANCELLED"}
+        mat = front
+        try:
+            if front.users > 1:
+                mat = front.copy()
+                mat.name = "Cutout Height + Bump"
+                source.data.materials[0] = mat
+            tree = mat.node_tree
+            bs = next(n for n in tree.nodes if n.type == "BSDF_PRINCIPLED")
+            output = next(n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output)
+            tex = next(n for n in tree.nodes if n.type == "TEX_IMAGE" and n.image == image)
+            bw = tree.nodes.get("Cutout Height Luminance") or tree.nodes.new("ShaderNodeRGBToBW")
+            bw.name = "Cutout Height Luminance"
+            bw.location = (tex.location.x + 220, tex.location.y - 180)
+            for link in list(bw.inputs["Color"].links):
+                tree.links.remove(link)
+            tree.links.new(tex.outputs["Color"], bw.inputs["Color"])
+            bump = tree.nodes.get("Cutout Surface Bump") or tree.nodes.new("ShaderNodeBump")
+            bump.name = "Cutout Surface Bump"
+            bump.location = (bs.location.x - 220, bs.location.y - 220)
+            bump.inputs["Strength"].default_value = max(bump.inputs["Strength"].default_value, .25)
+            bump.inputs["Distance"].default_value = max(bump.inputs["Distance"].default_value, .0005)
+            disp = tree.nodes.get("Cutout Height Displacement") or tree.nodes.new("ShaderNodeDisplacement")
+            disp.name = "Cutout Height Displacement"
+            disp.location = (bs.location.x, bs.location.y - 450)
+            disp.inputs["Midlevel"].default_value = .5
+            disp.inputs["Scale"].default_value = max(disp.inputs["Scale"].default_value, .001)
+            invert = ensure_height_invert(mat)
+            height = invert.outputs["Color"] if invert else bw.outputs["Val"]
+            for socket in (bump.inputs["Height"], disp.inputs["Height"],
+                           bs.inputs["Normal"], output.inputs["Displacement"]):
+                for link in list(socket.links):
+                    tree.links.remove(link)
+            tree.links.new(height, bump.inputs["Height"])
+            tree.links.new(bump.outputs["Normal"], bs.inputs["Normal"])
+            tree.links.new(height, disp.inputs["Height"])
+            tree.links.new(disp.outputs["Displacement"], output.inputs["Displacement"])
+            for mod in list(source.modifiers):
+                if mod.name in {"Cutout Detail", "Cutout Displacement", "Cutout Relief Detail"}:
+                    source.modifiers.remove(mod)
+            mat.displacement_method = "BOTH"
+        except Exception as exc:
+            if mat and mat.users == 0:
+                bpy.data.materials.remove(mat)
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        return {"FINISHED"}
 
 
 class PNGCUTOUT_OT_add_normals(bpy.types.Operator):
@@ -592,37 +1018,6 @@ class PNGCUTOUT_OT_add_displacement(bpy.types.Operator):
         normal = obj.modifiers.get("Cutout Weighted Normals")
         if normal:
             obj.modifiers.move(list(obj.modifiers).index(normal), len(obj.modifiers)-1)
-        return {"FINISHED"}
-
-
-class PNGCUTOUT_OT_add_bevel(bpy.types.Operator):
-    bl_idname = "object.png_cutout_add_bevel"
-    bl_label = "Add Bevel Modifier"
-    bl_options = {"REGISTER", "UNDO"}
-
-    @classmethod
-    def poll(cls, context):
-        return bool(context.mode == "OBJECT" and context.active_object
-                    and context.active_object.type == "MESH")
-
-    def execute(self, context):
-        obj = context.active_object
-        existing = cutout_bevel(obj)
-        if existing and existing.name == "Soft cut edges":
-            if obj.data.users > 1:
-                obj.data = obj.data.copy()
-            mark_rim_edges(obj.data)
-            existing.name = "Cutout Bevel"
-            existing.limit_method = "WEIGHT"
-            existing.use_clamp_overlap = False
-            return {"FINISHED"}
-        if existing:
-            self.report({"INFO"}, "Cutout Bevel already exists")
-            return {"CANCELLED"}
-        if obj.data.users > 1:
-            obj.data = obj.data.copy()
-        width = max(context.scene.png_cutout_settings.bevel / 1000, 0.001)
-        add_cutout_bevel(obj, width)
         return {"FINISHED"}
 
 
@@ -714,8 +1109,6 @@ class PNGCUTOUT_OT_load(bpy.types.Operator):
         try:
             s.width = obj["png_cutout_width"]
             s.thickness = obj["png_cutout_thickness"] * 1000
-            mod = cutout_bevel(obj)
-            s.bevel = mod.width * 1000 if mod and mod.show_viewport else 0
             for field in ("threshold", "tolerance", "smoothing", "cleanup", "holes", "pack"):
                 if "png_cutout_" + field in obj:
                     setattr(s, field, obj["png_cutout_" + field])
@@ -741,7 +1134,7 @@ class PNGCUTOUT_OT_retrace(bpy.types.Operator):
         s = context.scene.png_cutout_settings
         try:
             temp = create_cutout(context, image, s.width, s.thickness / 1000,
-                                 s.bevel / 1000, s.threshold, s.tolerance,
+                                 0.0, s.threshold, s.tolerance,
                                  s.smoothing, s.holes, s.cleanup)
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
@@ -772,8 +1165,8 @@ class PNGCUTOUT_OT_retrace(bpy.types.Operator):
         return {"FINISHED"}
 
 
-classes = (PNGCUTOUT_PG_settings, PNGCUTOUT_OT_import, PNGCUTOUT_OT_add_bevel,
-           PNGCUTOUT_OT_add_normals, PNGCUTOUT_OT_add_displacement, PNGCUTOUT_OT_apply_modifiers, PNGCUTOUT_OT_load,
+classes = (PNGCUTOUT_PG_settings, PNGCUTOUT_OT_import,
+           PNGCUTOUT_OT_relief_preview, PNGCUTOUT_OT_bake_height, PNGCUTOUT_OT_add_normals, PNGCUTOUT_OT_apply_modifiers, PNGCUTOUT_OT_load,
            PNGCUTOUT_OT_retrace, PNGCUTOUT_PT_panel)
 
 
