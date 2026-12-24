@@ -233,7 +233,8 @@ def close_alpha_gaps(alpha, radius):
     return result
 
 
-def create_cutout(context, image, width, thickness, bevel, threshold, tolerance, smoothing, holes, cleanup=3):
+def build_cutout_mesh(context, image, width, thickness, threshold, tolerance,
+                      smoothing, holes, cleanup):
     w, h = image.size
     if not w or not h:
         raise ValueError("Image has no pixels")
@@ -248,47 +249,89 @@ def create_cutout(context, image, width, thickness, bevel, threshold, tolerance,
     alpha = close_alpha_gaps(alpha, max(1, round(cleanup/stride)) if cleanup else 0)
     loops = trace_alpha(alpha, threshold, tolerance/stride, smoothing/stride)
     if cleanup:
-        # Discard tiny enclosed pinholes while keeping the outer silhouette.
         loops = [p for p in loops if signed_area(p) > 0
                  or abs(signed_area(p)) > max(4, (cleanup/stride*2)**2)]
-    if not loops:
-        raise ValueError("No usable outline found")
     if not holes:
         loops = [p for p in loops if signed_area(p) > 0]
+    if not loops:
+        raise ValueError("No usable outline found")
+
     rows, cols = mask.shape
     height = width*h/w
-    curve = bpy.data.curves.new("Temporary outline", "CURVE")
-    curve.dimensions = "2D"
-    curve.fill_mode = "BOTH"
-    curve.extrude = thickness/2
-    for loop in loops:
-        spline = curve.splines.new("POLY")
-        spline.points.add(len(loop)-1)
-        for point, (x, y) in zip(spline.points, loop):
-            point.co = ((x/cols-.5)*width, (y/rows-.5)*height, 0, 1)
-        spline.use_cyclic_u = True
-    temp = bpy.data.objects.new("Temporary outline", curve)
-    context.collection.objects.link(temp)
-    try:
-        context.view_layer.update()
-        evaluated = temp.evaluated_get(context.evaluated_depsgraph_get())
-        mesh = bpy.data.meshes.new_from_object(evaluated)
-    finally:
-        bpy.data.objects.remove(temp, do_unlink=True)
-        bpy.data.curves.remove(curve)
+    if all(signed_area(loop) > 0 for loop in loops):
+        # A single cap polygon per disconnected opaque island: do not expose
+        # the curve tessellator's internal triangles as editable face edges.
+        vertices, faces = [], []
+        half_depth = thickness/2
+        for loop in loops:
+            count = len(loop)
+            start = len(vertices)
+            points = [((x/cols-.5)*width, (y/rows-.5)*height)
+                      for x, y in loop]
+            vertices.extend((x, -half_depth, z) for x, z in points)
+            vertices.extend((x, half_depth, z) for x, z in points)
+            front = list(range(start, start+count))
+            back = list(range(start+count, start+2*count))
+            faces.extend((front, list(reversed(back))))
+            for i in range(count):
+                nxt = (i+1) % count
+                faces.append((front[i], front[nxt], back[nxt], back[i]))
+        mesh = bpy.data.meshes.new(image.name + " - cutout")
+        mesh.from_pydata(vertices, [], faces)
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+        bm.to_mesh(mesh)
+        bm.free()
+    else:
+        # Blender mesh polygons cannot represent a cap with holes. Keep the
+        # existing curve tessellation only for silhouettes that contain holes.
+        curve = bpy.data.curves.new("Temporary outline", "CURVE")
+        curve.dimensions = "2D"
+        curve.fill_mode = "BOTH"
+        curve.extrude = thickness/2
+        for loop in loops:
+            spline = curve.splines.new("POLY")
+            spline.points.add(len(loop)-1)
+            for point, (x, y) in zip(spline.points, loop):
+                point.co = ((x/cols-.5)*width, (y/rows-.5)*height, 0, 1)
+            spline.use_cyclic_u = True
+        temp = bpy.data.objects.new("Temporary outline", curve)
+        context.collection.objects.link(temp)
+        try:
+            context.view_layer.update()
+            evaluated = temp.evaluated_get(context.evaluated_depsgraph_get())
+            mesh = bpy.data.meshes.new_from_object(evaluated)
+        finally:
+            bpy.data.objects.remove(temp, do_unlink=True)
+            bpy.data.curves.remove(curve)
+        mesh.transform(Matrix.Rotation(math.pi/2, 4, "X"))
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=max(width*1e-7, 1e-8))
+        bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+        bm.to_mesh(mesh)
+        bm.free()
+
     mesh.name = image.name + " - cutout"
-    mesh.transform(Matrix.Rotation(math.pi/2, 4, "X"))
-    # Curve tessellation separates cap and wall vertices. Weld them for export.
-    bm = bmesh.new()
-    bm.from_mesh(mesh)
-    bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=max(width*1e-7, 1e-8))
-    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
-    bm.to_mesh(mesh)
-    bm.free()
     mesh.update()
     if not mesh.polygons:
         bpy.data.meshes.remove(mesh)
         raise ValueError("Outline could not be filled")
+    uv = mesh.uv_layers.new(name="PNG UV")
+    uv.active_render = True
+    for poly in mesh.polygons:
+        poly.material_index = 0 if poly.normal.y < -0.9 else 1
+        poly.use_smooth = abs(poly.normal.y) < 0.9
+        for li in poly.loop_indices:
+            co = mesh.vertices[mesh.loops[li].vertex_index].co
+            uv.data[li].uv = (co.x/width+.5, co.z/height+.5)
+    return mesh
+
+
+def create_cutout(context, image, width, thickness, bevel, threshold, tolerance, smoothing, holes, cleanup=3):
+    mesh = build_cutout_mesh(context, image, width, thickness, threshold,
+                             tolerance, smoothing, holes, cleanup)
     obj = bpy.data.objects.new(image.name.rsplit(".", 1)[0] + " - solid", mesh)
     context.collection.objects.link(obj)
     obj.location = context.scene.cursor.location
@@ -298,16 +341,10 @@ def create_cutout(context, image, width, thickness, bevel, threshold, tolerance,
     front, edge = make_materials(image)
     mesh.materials.append(front)
     mesh.materials.append(edge)
-    for layer in list(mesh.uv_layers):
-        mesh.uv_layers.remove(layer)
-    uv = mesh.uv_layers.new(name="PNG UV")
-    uv.active_render = True
-    for poly in mesh.polygons:
-        poly.material_index = 0 if poly.normal.y < -0.9 else 1
-        poly.use_smooth = abs(poly.normal.y) < 0.9
-        for li in poly.loop_indices:
-            co = mesh.vertices[mesh.loops[li].vertex_index].co
-            uv.data[li].uv = (co.x/width+.5, co.z/height+.5)
+    base_mesh = mesh.copy()
+    base_mesh.name = image.name + " - flat cutout base"
+    base_mesh.use_fake_user = True
+    obj["png_cutout_base_mesh"] = base_mesh.name
     if bevel > 0:
         add_cutout_bevel(obj, bevel)
     for old in context.selected_objects:
@@ -448,6 +485,28 @@ def height_invert_set(settings, value):
     node = ensure_height_invert(mat) if mat else None
     if node:
         node.inputs["Fac"].default_value = 1 if value else 0
+
+
+def ensure_render_displacement(obj):
+    name = "Cutout Adaptive Displacement"
+    mod = obj.modifiers.get(name)
+    if mod and mod.type != "SUBSURF":
+        obj.modifiers.remove(mod)
+        mod = None
+    if not mod:
+        mod = obj.modifiers.new(name, "SUBSURF")
+    if not hasattr(mod, "use_adaptive_subdivision"):
+        obj.modifiers.remove(mod)
+        raise RuntimeError("This Blender version does not support adaptive displacement")
+    mod.subdivision_type = "SIMPLE"
+    mod.use_adaptive_subdivision = True
+    mod.adaptive_space = "PIXEL"
+    mod.adaptive_pixel_size = 4.0
+    # Keep the editable cap as a single face; subdivide only for Cycles render.
+    mod.show_viewport = False
+    mod.show_render = True
+    mod.show_in_editmode = False
+    return mod
 
 
 class PNGCUTOUT_PG_settings(bpy.types.PropertyGroup):
@@ -888,6 +947,27 @@ class PNGCUTOUT_OT_relief_preview(bpy.types.Operator):
         if not image:
             self.report({"ERROR"}, "Source image is missing")
             return {"CANCELLED"}
+        if not base_mesh:
+            try:
+                flat_mesh = build_cutout_mesh(
+                    context, image,
+                    float(source.get("png_cutout_width", 2.0)),
+                    float(source.get("png_cutout_thickness", 0.012)),
+                    float(source.get("png_cutout_threshold", .5)),
+                    float(source.get("png_cutout_tolerance", .35)),
+                    float(source.get("png_cutout_smoothing", 8.0)),
+                    bool(source.get("png_cutout_holes", True)),
+                    int(source.get("png_cutout_cleanup", 3)))
+                for material in source.data.materials:
+                    flat_mesh.materials.append(material)
+                base_mesh = flat_mesh.copy()
+                base_mesh.name = source.name + " - flat cutout base"
+                base_mesh.use_fake_user = True
+                source.data = flat_mesh
+                source["png_cutout_base_mesh"] = base_mesh.name
+            except Exception as exc:
+                self.report({"ERROR"}, f"Could not rebuild the flat cutout face: {exc}")
+                return {"CANCELLED"}
         mat = front
         try:
             if front.users > 1:
@@ -927,6 +1007,7 @@ class PNGCUTOUT_OT_relief_preview(bpy.types.Operator):
             for mod in list(source.modifiers):
                 if mod.name in {"Cutout Detail", "Cutout Displacement", "Cutout Relief Detail"}:
                     source.modifiers.remove(mod)
+            ensure_render_displacement(source)
             mat.displacement_method = "BOTH"
         except Exception as exc:
             if mat and mat.users == 0:
